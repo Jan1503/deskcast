@@ -4,6 +4,5 @@ obj/
 *.user
 *.suo
 *.userosscache
-desktopstreamer.json
 .DS_Store
 Thumbs.db
