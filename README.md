@@ -76,9 +76,9 @@ Measured on a 16-thread CPU with a 5120 × 2160 HDR monitor, streaming at 30 fps
 |-----------|---------------------------------|
 | Still desktop | ~5 % |
 | Full-motion video, RGB receiver | ~10 % |
-| Full-motion video, one 14-bit panel plus one RGB receiver | ~70 % |
+| Full-motion video, one 14-bit panel plus one RGB receiver | ~20 % (estimated: measured ~70 % before PixPlane slept between datagrams) |
 
-Capture, scaling and the UI cost about a tenth of a core. The rest on panels is PixPlane's pacing: on Windows it waits between datagrams by spinning, because a Windows timer only wakes about every 0.5 ms and the datagrams are 0.1–0.3 ms apart. On Linux PixPlane sleeps instead. The spinning only happens while changed data goes out, so a still picture costs nothing.
+Capture, scaling and the UI cost about a tenth of a core. Each panel adds PixPlane's packing and sending, about a tenth of a core at 24 full frames per second: PixPlane sends small groups of datagrams and sleeps in between. A still picture costs nothing to send.
 
 ## Limits
 
