@@ -1,20 +1,29 @@
-using System.Windows.Forms;
-
-namespace DesktopStreamer;
+namespace DeskCast;
 
 internal static class Program
 {
+    /// <summary>
+    ///     <c>--config &lt;file&gt;</c> uses another settings file (a second wall, a test setup);
+    ///     <c>--start</c> starts streaming right away (for autostart at sign-in).
+    /// </summary>
     [STAThread]
     private static void Main(string[] args)
     {
-        // DPI-unaware keeps screen-capture coordinates identical to the form's
-        // bounds on scaled displays. We downscale to the panel anyway, so the
-        // (minor) blurriness of virtualization is irrelevant here.
-        Application.SetHighDpiMode(HighDpiMode.DpiUnaware);
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
+        var start = false;
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i].ToLowerInvariant())
+            {
+                case "--config" when i + 1 < args.Length:
+                    AppSettings.FilePath = Path.GetFullPath(args[++i]);
+                    break;
+                case "--start":
+                    start = true;
+                    break;
+            }
+        }
 
-        var settings = StreamSettings.Load(args);
-        Application.Run(new OverlayForm(settings));
+        ApplicationConfiguration.Initialize();
+        Application.Run(new UI.MainForm(AppSettings.Load(), start));
     }
 }

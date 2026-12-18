@@ -1,102 +1,110 @@
 # DeskCast
 
-Windows capture app for a [verpixeld-panel](https://github.com/Jan1503/verpixeld-panel) wall. Capture a **movable region** of the desktop or a **window**, downscale to 256×128, and stream it.
+Streams your Windows desktop to a [verpixeld](https://github.com/Jan1503/verpixeld) LED wall: a whole monitor, an area of it, or one window, mouse pointer included.
 
-The old working name was DesktopStreamer. The GitHub repository name can be changed later (Settings → General → Rename); old URLs redirect.
+![DeskCast while streaming](docs/deskcast-streaming.png)
 
-Two protocols:
-
-```
-[ Windows PC ]                                    [ Panel ]
-DeskCast  -- UDP/PixPlane :7777 ---------------->  RP2350 + W6300  (direct, default)
-
-[ Windows PC ]                                    [ Raspberry Pi ]              [ Panel ]
-DeskCast  -- UDP/TPM2.NET :65506 --------------->  verpixeld                    HDMI / LED
-                                                   (Network Stream Player)
-```
-
-## Setup
-
-DeskCast expects [PixPlane](https://github.com/Jan1503/pixplane) as a **sibling** folder (this is how the RGB-Display tree is laid out):
-
-```bash
-git clone https://github.com/Jan1503/pixplane.git
-git clone https://github.com/Jan1503/deskcast.git
-```
+DeskCast talks to the panels directly with [PixPlane](https://github.com/Jan1503/pixplane), the same library verpixeld uses: `PanelStreamer` for the 256×128 RP2350 + W6300 panels ([verpixeld-panel](https://github.com/Jan1503/verpixeld-panel)), `RgbStreamer` for verpixeld receivers (a Pi with a HUB75 wall). verpixeld can keep running: DeskCast switches its output off while it streams (Settings → *Output enabled*) and back on when you stop.
 
 ```
-pixplane/          C# panel protocol library
-deskcast/          this app (local folder may still be named DesktopStreamer)
+[ Windows PC ]                                        [ LED wall ]
+DeskCast  ── UDP 7777, PixPlane (acks, pacing) ──────▶ panels / receivers
+    │
+    └──── HTTPS: pause / resume output ──────────────▶ verpixeld (keeps running, preview stays live)
 ```
 
-TPM2.NET lives inside this repo (`third_party/Tpm2Net`); no extra clone.
+## Features
 
-## Run
+- **Source:** a monitor, a rectangle you drag out on screen, or a window that DeskCast follows when it moves or resizes.
+- **Fit:** *Fit* (black bars), *Fill* (crop) or *Stretch*.
+- **Mouse pointer:** drawn into the stream at a size you choose, so it stays visible on a 128-pixel-high wall.
+- **Picture:** frame rate (5–60 fps), brightness, gamma. Importing from verpixeld also takes over its gamma, contrast, white balance and seam correction.
+- **Wall:** any number of panels and receivers placed on one virtual wall. Take them over from verpixeld, find them with a LAN scan, or add them by address.
+- **Live view:** the preview shows exactly what the wall gets. Below it you see captured and sent fps, network rate, panel ack time and DeskCast's own CPU load, plus the same figures per panel.
+- **Stays out of its own picture:** DeskCast's window and the area frame are hidden from the capture, so the wall never shows a hall of mirrors.
+- **HDR desktops** are tone mapped with Windows' own *SDR content brightness*, so the wall looks like what you see.
+
+![DeskCast ready, showing the wall layout](docs/deskcast-ready.png)
+
+## Requirements
+
+- Windows 10 2004 or newer (Windows 11 recommended), a GPU with Direct3D 11.
+- .NET 10 SDK to build.
+- [PixPlane](https://github.com/Jan1503/pixplane) cloned **next to** this repository:
+
+```
+RGB-Display/
+  pixplane/       C# panel protocol library
+  DesktopStreamer/  this repository (deskcast)
+```
 
 ```powershell
-dotnet run -c Release -- --ip 192.168.10.181 --port 7777 --fps 30
+git clone https://github.com/Jan1503/pixplane.git
+git clone https://github.com/Jan1503/deskcast.git DesktopStreamer
+cd DesktopStreamer
+dotnet run -c Release
 ```
 
-A borderless frame appears:
+## Using it
 
-- **Drag** it by the dark header bar; **resize** by dragging any edge/corner.
-- The hollow (magenta-free) center is transparent and click-through — whatever is behind it is what gets streamed.
-- **Gear**: settings (protocol, IP, ports, fps, colour, panel mode).
-- **Seam**: live 9-point tone curve + optional gain/lift (PixPlane path only). See [Scan-home seam correction](#scan-home-seam-correction).
-- **X**: quit (window position + settings are remembered in `desktopstreamer.json` next to the exe).
+1. **Wall.** Either link verpixeld (enter its address, for example `nas.local:5006`, then *Link*; with an empty panel list DeskCast takes over its panels right away), or use *Scan* / *Add* in the *Panels* card. Select a panel to change its position on the wall.
+2. **Source.** Pick *Screen*, *Area* (then *Select area…*; Shift keeps the wall's shape, Enter takes the whole monitor) or *Window*.
+3. **Start streaming.** If verpixeld is linked and *Pause verpixeld while streaming* is on, its output is paused first and resumed when you stop or close DeskCast. Without verpixeld, the wall goes black when you stop.
 
-### Direct panel (PixPlane, default)
+Settings are saved to `%APPDATA%\DeskCast\settings.json`.
 
-1. Panel firmware [verpixeld-panel](https://github.com/Jan1503/verpixeld-panel) on the LAN, UDP **7777**.
-2. Colour bits must match the firmware (8 or 14). The settings dialog can push `mode` + reboot via HTTP `:5000`. Live 8/14 switching without reboot (`livemode`) is a verpixeld-host feature (firmware 1.7+); DeskCast keeps a fixed `--bits` for the session.
+| Option | Meaning |
+|--------|---------|
+| `--start` | Start streaming right away, for example from a shortcut in the Startup folder |
+| `--config <file>` | Use another settings file, for a second wall or a test setup |
 
-### Legacy TPM2 (verpixeld)
+## How it works
 
-1. Add a **Network Stream Player** extension to a canvas (its size = the resolution you stream).
-2. Note the **Actual Port** (default `65506`) and the Pi's IP.
-3. Set protocol to TPM2. Auto-config queries the player for canvas size; if nobody answers, it falls back to 256×128.
+**Capture.** DeskCast uses Desktop Duplication (`IDXGIOutput5::DuplicateOutput1`). Windows wakes the capture thread only when the screen or the mouse changed, so a still desktop costs almost nothing. A changed frame is cut to the wanted area on the GPU and shrunk there through a mip chain (a true area average). Only the small result, a few hundred pixels wide, comes back to the CPU, where it is fitted to the wall. On an HDR monitor the frame arrives as linear FP16 light. It is divided by the SDR white level and encoded to sRGB.
 
-## Scan-home seam correction
+**Mouse pointer.** Desktop Duplication never puts the pointer into the picture. It reports the pointer's position and shape separately (colour, monochrome and masked shapes, including the inverting text cursor). DeskCast paints the pointer in itself, smoothed, with its hot spot at the right place and its size in wall pixels. A move of the mouse alone repaints only the pointer.
 
-The ICND1065L 64-scan layout maps the first line of each scan group to logical columns **63 / 127 / 191 / 255**. That line is nonlinear: too dark in the shadows and too bright in the highlights. It is a **chip/panel artifact**, not four module joints, and the firmware cannot make it physically linear (timing / OE / register experiments add ghosts instead).
+**Sending.** Every panel has its own sender thread. It sleeps until there is a new picture, waits for the panel's acknowledgement of the previous frame (`WaitReady`), then sends its part of the wall. PixPlane sends only the parts that changed. A still picture is handed over again once a second, so PixPlane can send its key frame and a panel that missed something recovers.
 
-DeskCast’s **Seam** window is a host-side workaround in [PixPlane](https://github.com/Jan1503/pixplane):
+**verpixeld.** The link only uses the web API: `GET /api/walls`, `GET /api/settings/network`, `GET /api/settings/image-correction`, `GET /api/settings/seam`, `GET /api/settings/outputs` and `PUT /api/settings/output/enabled`. With several walls the calls go to `/wall/<id>/…`. verpixeld runs with a self-signed certificate on the LAN, so DeskCast accepts any certificate for the address you enter.
 
-1. Nine knots (in 0, 32, …, 255 → out 0..255), shared by all four columns, remapped **before** gamma.
-2. Optional per-column Gain / Lift still apply **after** the curve (set them to 1.0 / 0 while matching).
-3. Changes go to the running sender immediately. TPM2 mode ignores the remap (the receiver has no per-column packer).
+## CPU load
 
-To match: show a grey window behind the overlay, set Gain/Lift → 1 / 0, then nudge the knot for that grey until the seam column matches its neighbour. Repeat at a few levels. Firmware `t f` bypasses DeskCast, so it cannot calibrate this curve.
+Measured on a 16-thread CPU with a 5120 × 2160 HDR monitor, streaming at 30 fps to test receivers on the same PC:
 
-<!-- PHOTO seam-uncorrected: DeskCast grey capture, scan-home columns visible -->
-<!-- PHOTO seam-corrected: same after the 9-point curve -->
+| Situation | DeskCast CPU (one core = 100 %) |
+|-----------|---------------------------------|
+| Still desktop | ~5 % |
+| Full-motion video, RGB receiver | ~10 % |
+| Full-motion video, one 14-bit panel plus one RGB receiver | ~20 % (estimated: measured ~70 % before PixPlane slept between datagrams) |
 
-Knots persist in `desktopstreamer.json` with the rest of the sender settings.
+Capture, scaling and the UI cost about a tenth of a core. Each panel adds PixPlane's packing and sending, about a tenth of a core at 24 full frames per second: PixPlane sends small groups of datagrams and sleeps in between. A still picture costs nothing to send.
 
-## CLI
+## Limits
 
-| Flag          | Meaning                                      | Default            |
-|---------------|----------------------------------------------|--------------------|
-| `--protocol`  | `rgbpanel` (PixPlane) or `tpm2`              | `rgbpanel`         |
-| `--ip`        | Receiver IP                                  | `192.168.10.181`   |
-| `--port`      | PixPlane UDP port                            | `7777`             |
-| `--tpm2port`  | TPM2 UDP port                                | `65506`            |
-| `--fps`       | Target frames per second                     | `30`               |
-| `--mbps`      | PixPlane send pacing                         | `19`               |
-| `--bits`      | Greyscale bit-planes (8/10/13/14)            | `14`               |
-| `--gamma`     | Gamma (1.0 = off)                            | `1.0`              |
+- Window mode captures the window's part of the screen. Whatever covers the window covers it on the wall too.
+- DRM-protected video (some streaming apps) shows black, as in any screen capture.
+- Rotated (portrait) monitors are not supported yet.
+- The pointer is the one Windows draws in hardware. Games that draw their own cursor show theirs as part of the picture.
 
-Windows-only (`net10.0-windows`, GDI `CopyFromScreen`). Runs DPI-unaware so capture coordinates match the overlay on scaled displays. Intended for a local network.
+## Why the pointer used to be missing
 
-## Layout
+DeskCast 1.x captured with GDI (`CopyFromScreen`, `PrintWindow`). Neither ever contains the mouse pointer, so it never appeared on the wall. Desktop Duplication does not contain it either, but it reports the pointer's position and shape, and DeskCast 2 draws it in from those. Version 2 also dropped the old TPM2.NET path into verpixeld's *Network Stream Player*. Streaming straight to the panels with verpixeld paused gives the full panel colour depth, the seam correction and acknowledged frames.
+
+## Project layout
 
 ```
-DesktopStreamer.csproj
-OverlayForm.cs / SettingsForm.cs / SeamForm.cs
-PanelSender.cs              PixPlane + TPM2 adapters
-third_party/Tpm2Net/        Vendored TPM2.NET sender
+Program.cs, AppSettings.cs     start-up, settings
+Capture/                       Desktop Duplication, GPU scaling, pointer, monitors, windows
+Streaming/                     capture loop + one sender per panel, verpixeld link
+UI/                            main window, owner-drawn dark controls, area picker and frame
+tests/                         unit tests (placement, scaling, pointer)
+```
+
+```powershell
+dotnet test tests/DeskCast.Tests.csproj
 ```
 
 ## License
 
-MIT. See `LICENSE`. PixPlane is a separate MIT repo cloned next to this one.
+MIT, see `LICENSE`. Uses [Vortice.Windows](https://github.com/amerkoleci/Vortice.Windows) (MIT) for Direct3D 11 / DXGI.
